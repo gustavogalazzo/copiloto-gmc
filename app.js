@@ -1,12 +1,19 @@
-let map, marcadorCaminhao, marcadorDestino, camadaRota, camadaZmrc, camadaRadares;
+let map, marcadorCaminhao, marcadorDestino, camadaRota, camadaZmrc, camadaViasRestritas, camadaRadares, camadaViadutos;
+let marcadorCasa = null;
+let marcadorTrabalho = null;
+let camadaMapaDia, camadaMapaNoite;
+let modoMapaAtual = "dia"; // 'dia' | 'noite'
 let posicaoAtual = [-23.5050, -46.7100]; // Posição inicial padrão (Pirituba / Zona Oeste SP)
 let ultimoAvisoFalado = "Sistema iniciado. Pronto para navegar.";
+let seguirCaminhao = true; // Permite arrastar o mapa livremente quando false
 
-// Estado de Alarme Sonoro e Zona Restrita (ZMRC / Rodízio)
+// Estado de Alarme Sonoro e Zona Restrita (ZMRC / Rodízio / VER)
 let audioCtx = null;
 let alertaAreaJaEmitido = false;
 let alertaAproximacaoEmitido = false;
 let ultimoAlertaInvasaoTimestamp = 0;
+let ultimoAlertaViaId = null;
+let ultimoAlertaViaTimestamp = 0;
 
 // Estado de Navegação Curva a Curva e Recálculo Automático
 let passosRota = [];
@@ -18,17 +25,21 @@ let recalculandoRota = false;
 let ultimoRecalculoTimestamp = 0;
 let leiturasForaDaRota = 0;
 
-// Estado de Radares Fixos
+// Estado de Radares Fixos e Pontes/Viadutos Baixos
 let listaRadares = [...RADARES_FIXOS_SP_BASE];
 let ultimoRadarAlertadoIdx = -1;
+let listaViadutos = [...PONTES_VIADUTOS_BAIXOS_SP_BASE];
+let ultimoViadutoAlertadoIdx = -1;
 
 // Estado de Marcação Manual no Mapa e Simulação
 let modoMarcacao = null; // 'casa' | 'trabalho' | null
 let intervaloSimulacao = null;
 
 window.addEventListener("DOMContentLoaded", () => {
+  carregarAlturaSalva();
   iniciarMapa();
   carregarRadaresSP();
+  carregarViadutosBaixosSP();
   atualizarStatusRestricao();
   setInterval(atualizarStatusRestricao, 30000);
   iniciarRastreamentoGPS();
@@ -38,7 +49,287 @@ window.addEventListener("DOMContentLoaded", () => {
   // Desbloqueia o áudio do navegador assim que qualquer botão for tocado
   document.addEventListener("click", desbloquearAudio, { passive: true });
   document.addEventListener("touchstart", desbloquearAudio, { passive: true });
+
+  // Redimensiona o mapa corretamente sempre que girar o celular ou entrar em tela cheia
+  window.addEventListener("resize", () => ajustarTamanhoMapa());
+  window.addEventListener("orientationchange", () => setTimeout(ajustarTamanhoMapa, 250));
+  if (screen.orientation && screen.orientation.addEventListener) {
+    screen.orientation.addEventListener("change", () => setTimeout(ajustarTamanhoMapa, 250));
+  }
+  document.addEventListener("fullscreenchange", atualizarBotaoTelaCheia);
+  document.addEventListener("webkitfullscreenchange", atualizarBotaoTelaCheia);
 });
+
+function ajustarTamanhoMapa() {
+  if (!map) return;
+  map.invalidateSize({ animate: false });
+  if (seguirCaminhao && !modoMarcacao) {
+    map.panTo(posicaoAtual, { animate: false });
+  }
+}
+
+// =========================================================================
+// SELETOR RÁPIDO DE ALTURA DA CARGA (2,40m / 3,00m / 3,60m)
+// =========================================================================
+
+function obterNomePerfilAltura(altura) {
+  if (altura <= 2.45) return "Vazio";
+  if (altura >= 3.55) return "Carga Alta";
+  return "Carga Média";
+}
+
+function carregarAlturaSalva() {
+  const salva = parseFloat(localStorage.getItem("altura_caminhao_m"));
+  if (!isNaN(salva) && salva >= 2.20 && salva <= 4.20) {
+    CAMINHAO_GMC.alturaMetros = salva;
+  } else {
+    CAMINHAO_GMC.alturaMetros = 3.00;
+  }
+  atualizarInterfaceAltura();
+}
+
+function selecionarAlturaCarga(novaAltura) {
+  CAMINHAO_GMC.alturaMetros = Number(novaAltura);
+  localStorage.setItem("altura_caminhao_m", String(CAMINHAO_GMC.alturaMetros));
+  ultimoViadutoAlertadoIdx = -1;
+
+  atualizarInterfaceAltura();
+  desenharViadutosNoMapa();
+
+  const altStr = CAMINHAO_GMC.alturaMetros.toFixed(2).replace(".", ",");
+  const perfil = obterNomePerfilAltura(CAMINHAO_GMC.alturaMetros);
+  const statusCfg = document.getElementById("status-config");
+  if (statusCfg) {
+    statusCfg.innerText = `📏 Altura ajustada: ${perfil} (${altStr}m)`;
+  }
+  falar(`Altura ajustada para ${perfil}, ${altStr} metros.`);
+}
+
+function atualizarInterfaceAltura() {
+  const alt = CAMINHAO_GMC.alturaMetros;
+  const altStr = alt.toFixed(2).replace(".", ",");
+  const perfil = obterNomePerfilAltura(alt);
+
+  const sub = document.getElementById("status-subtitulo");
+  if (sub) {
+    sub.innerText = `GMC 6-150 • Placa Final 0 • Altura: ${altStr}m (${perfil})`;
+  }
+
+  const mapaBotoes = {
+    "btn-alt-240": 2.40,
+    "btn-alt-300": 3.00,
+    "btn-alt-360": 3.60
+  };
+
+  Object.entries(mapaBotoes).forEach(([id, valor]) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    if (Math.abs(alt - valor) < 0.05) {
+      btn.classList.add("ativo");
+    } else {
+      btn.classList.remove("ativo");
+    }
+  });
+}
+
+// =========================================================================
+// MARCADORES VISUAIS PERMANENTES DE CASA E DEPÓSITO NO MAPA
+// =========================================================================
+
+function atualizarMarcadoresAtalhosNoMapa() {
+  if (!map || typeof L === "undefined") return;
+
+  if (marcadorCasa) {
+    map.removeLayer(marcadorCasa);
+    marcadorCasa = null;
+  }
+  const casaCoord = JSON.parse(localStorage.getItem("atalho_casa_coord") || "null");
+  if (casaCoord && typeof casaCoord.lat === "number" && typeof casaCoord.lng === "number") {
+    const iconeCasa = L.divIcon({
+      className: "pino-atalho-wrapper",
+      html: `<div class="pino-atalho pino-casa">🏠 CASA</div>`,
+      iconSize: [90, 32],
+      iconAnchor: [45, 16]
+    });
+
+    marcadorCasa = L.marker([casaCoord.lat, casaCoord.lng], { icon: iconeCasa })
+      .addTo(map)
+      .bindPopup(
+        `<strong>🏠 Casa / Garagem</strong><br>${casaCoord.nome || ""}<br>` +
+        `<button type="button" class="btn-popup-rota" onclick="irParaAtalho('casa')">TRAÇAR ROTA PARA CASA</button>`
+      );
+  }
+
+  if (marcadorTrabalho) {
+    map.removeLayer(marcadorTrabalho);
+    marcadorTrabalho = null;
+  }
+  const trabCoord = JSON.parse(localStorage.getItem("atalho_trabalho_coord") || "null");
+  if (trabCoord && typeof trabCoord.lat === "number" && typeof trabCoord.lng === "number") {
+    const iconeTrab = L.divIcon({
+      className: "pino-atalho-wrapper",
+      html: `<div class="pino-atalho pino-deposito">📦 DEPÓSITO</div>`,
+      iconSize: [110, 32],
+      iconAnchor: [55, 16]
+    });
+
+    marcadorTrabalho = L.marker([trabCoord.lat, trabCoord.lng], { icon: iconeTrab })
+      .addTo(map)
+      .bindPopup(
+        `<strong>📦 Depósito / Carga</strong><br>${trabCoord.nome || ""}<br>` +
+        `<button type="button" class="btn-popup-rota" onclick="irParaAtalho('trabalho')">TRAÇAR ROTA PARA DEPÓSITO</button>`
+      );
+  }
+}
+
+// =========================================================================
+// MODO DIA E MODO NOITE NO MAPA (AUTOMÁTICO POR HORÁRIO + BOTÃO MANUAL)
+// =========================================================================
+
+function obterModoInicialMapa() {
+  const salvo = localStorage.getItem("modo_mapa");
+  if (salvo === "dia" || salvo === "noite") return salvo;
+
+  const sp = new Date(new Date().toLocaleString("en-US", { timeZone: "America/Sao_Paulo" }));
+  const hora = sp.getHours();
+  return (hora >= 18 || hora < 6) ? "noite" : "dia";
+}
+
+function aplicarModoMapa(modo, anunciar = false) {
+  modoMapaAtual = modo === "noite" ? "noite" : "dia";
+  localStorage.setItem("modo_mapa", modoMapaAtual);
+
+  if (map && camadaMapaDia && camadaMapaNoite) {
+    if (modoMapaAtual === "noite") {
+      if (map.hasLayer(camadaMapaDia)) map.removeLayer(camadaMapaDia);
+      if (!map.hasLayer(camadaMapaNoite)) camadaMapaNoite.addTo(map);
+    } else {
+      if (map.hasLayer(camadaMapaNoite)) map.removeLayer(camadaMapaNoite);
+      if (!map.hasLayer(camadaMapaDia)) camadaMapaDia.addTo(map);
+    }
+  }
+
+  if (camadaRota) {
+    camadaRota.setStyle({
+      color: modoMapaAtual === "noite" ? "#38bdf8" : "#1d4ed8",
+      weight: 8,
+      opacity: 0.95
+    });
+  }
+
+  const btnTema = document.getElementById("btn-tema-mapa");
+  if (btnTema) {
+    if (modoMapaAtual === "noite") {
+      btnTema.innerText = "☀️ MODO DIA";
+      btnTema.style.color = "#fde047";
+    } else {
+      btnTema.innerText = "🌙 MODO NOITE";
+      btnTema.style.color = "#93c5fd";
+    }
+  }
+
+  if (anunciar) {
+    const label = modoMapaAtual === "noite" ? "MODO NOITE ATIVADO" : "MODO DIA ATIVADO";
+    mostrarAviso(`🗺️ ${label}`, "neutro");
+    falar(modoMapaAtual === "noite" ? "Mapa em modo noite." : "Mapa em modo dia.");
+  }
+}
+
+function alternarModoDiaNoite() {
+  const proximoModo = modoMapaAtual === "dia" ? "noite" : "dia";
+  aplicarModoMapa(proximoModo, true);
+}
+
+// =========================================================================
+// TELA CHEIA (FULLSCREEN) + CONTROLE DE CÂMERA DO MAPA
+// =========================================================================
+
+async function alternarTelaCheia() {
+  const docEl = document.documentElement;
+  const emTelaCheia = document.fullscreenElement || document.webkitFullscreenElement;
+
+  try {
+    if (!emTelaCheia) {
+      if (docEl.requestFullscreen) {
+        await docEl.requestFullscreen();
+      } else if (docEl.webkitRequestFullscreen) {
+        await docEl.webkitRequestFullscreen();
+      } else {
+        mostrarAviso("DICA: USE 'ADICIONAR À TELA INICIAL' NO CHROME PARA TELA CHEIA", "buscando");
+      }
+    } else {
+      if (document.exitFullscreen) {
+        await document.exitFullscreen();
+      } else if (document.webkitExitFullscreen) {
+        await document.webkitExitFullscreen();
+      }
+    }
+  } catch (e) {
+    mostrarAviso("TOQUE NOS 3 PONTINHOS DO CHROME > ADICIONAR À TELA INICIAL", "buscando");
+  }
+
+  setTimeout(ajustarTamanhoMapa, 200);
+}
+
+function atualizarBotaoTelaCheia() {
+  const btn = document.getElementById("btn-fullscreen");
+  if (!btn) return;
+  const emTelaCheia = document.fullscreenElement || document.webkitFullscreenElement;
+  btn.innerText = emTelaCheia ? "🡽 SAIR TELA CHEIA" : "⛶ TELA CHEIA";
+  setTimeout(ajustarTamanhoMapa, 200);
+}
+
+function pausarSeguimentoMapa() {
+  if (!seguirCaminhao) return;
+  seguirCaminhao = false;
+  const btn = document.getElementById("btn-recentralizar");
+  if (btn) btn.classList.remove("oculto");
+}
+
+function centralizarNoCaminhao() {
+  seguirCaminhao = true;
+  const btn = document.getElementById("btn-recentralizar");
+  if (btn) btn.classList.add("oculto");
+  if (map) {
+    map.invalidateSize({ animate: false });
+    map.setView(posicaoAtual, 15);
+  }
+}
+
+// =========================================================================
+// CANCELAR ROTA ATUAL E LIMPAR O MAPA
+// =========================================================================
+
+function cancelarRotaAtual() {
+  pararSimulacao();
+
+  if (camadaRota && map) {
+    map.removeLayer(camadaRota);
+    camadaRota = null;
+  }
+  if (marcadorDestino && map) {
+    map.removeLayer(marcadorDestino);
+    marcadorDestino = null;
+  }
+
+  passosRota = [];
+  indicePassoAtual = 0;
+  coordenadasRotaAtual = [];
+  linhaRotaTurf = null;
+  destinoAtual = null;
+  recalculandoRota = false;
+  leiturasForaDaRota = 0;
+
+  const painelManobra = document.getElementById("painel-manobra");
+  if (painelManobra) painelManobra.classList.add("oculto");
+
+  const btnCancelar = document.getElementById("btn-cancelar-rota");
+  if (btnCancelar) btnCancelar.classList.add("oculto");
+
+  centralizarNoCaminhao();
+  mostrarAviso("ROTA CANCELADA • MAPA LIMPO", "neutro");
+  falar("Rota cancelada.");
+}
 
 function desbloquearAudio() {
   try {
@@ -65,14 +356,12 @@ function tocarAlarmeSonoro(tipo = "invasao") {
     const agora = audioCtx.currentTime;
 
     if (tipo === "aproximacao") {
-      // 2 bipes graves de pré-aviso (400m antes da ZMRC)
       const tons = [
         { freq: 620, inicio: 0.0, duracao: 0.22 },
         { freq: 520, inicio: 0.30, duracao: 0.28 }
       ];
       tons.forEach((t) => emitirBipe(agora + t.inicio, t.freq, t.duracao, "triangle", 0.7));
     } else {
-      // Sirene urgente de 3 pulsos agudos (invasão da zona restrita)
       const tons = [
         { freq: 880, inicio: 0.0, duracao: 0.22 },
         { freq: 1175, inicio: 0.26, duracao: 0.22 },
@@ -107,11 +396,23 @@ function iniciarMapa() {
     return;
   }
 
-  map = L.map("map", { zoomControl: false }).setView(posicaoAtual, 13);
+  map = L.map("map", {
+    zoomControl: true,
+    dragging: true,
+    touchZoom: true
+  }).setView(posicaoAtual, 13);
 
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  camadaMapaDia = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution: "© OpenStreetMap"
-  }).addTo(map);
+  });
+
+  camadaMapaNoite = L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+    attribution: "© OpenStreetMap © CARTO",
+    subdomains: "abcd",
+    maxZoom: 20
+  });
+
+  aplicarModoMapa(obterModoInicialMapa(), false);
 
   if (typeof POLIGONO_CENTRO_EXPANDIDO_SP !== "undefined") {
     camadaZmrc = L.geoJSON(POLIGONO_CENTRO_EXPANDIDO_SP, {
@@ -119,8 +420,26 @@ function iniciarMapa() {
     }).addTo(map);
   }
 
+  if (typeof VIAS_ESTRUTURAIS_RESTRITAS_SP !== "undefined") {
+    camadaViasRestritas = L.geoJSON(VIAS_ESTRUTURAIS_RESTRITAS_SP, {
+      style: { color: "#f97316", weight: 5, opacity: 0.85, dashArray: "10, 8" },
+      onEachFeature: (feature, layer) => {
+        if (feature.properties) {
+          layer.bindPopup(
+            `<strong>⚠️ Via Estrutural Restrita (VER)</strong><br>${feature.properties.nome}<br><small>${feature.properties.horario}</small>`
+          );
+        }
+      }
+    }).addTo(map);
+  }
+
   camadaRadares = L.layerGroup().addTo(map);
   desenharRadaresNoMapa();
+
+  camadaViadutos = L.layerGroup().addTo(map);
+  desenharViadutosNoMapa();
+
+  atualizarMarcadoresAtalhosNoMapa();
 
   marcadorCaminhao = L.circleMarker(posicaoAtual, {
     radius: 12,
@@ -129,6 +448,10 @@ function iniciarMapa() {
     weight: 4,
     fillOpacity: 1
   }).addTo(map).bindPopup("Caminhão GMC 6-150");
+
+  map.on("dragstart", () => {
+    pausarSeguimentoMapa();
+  });
 
   map.on("click", (e) => {
     if (!modoMarcacao) return;
@@ -153,9 +476,154 @@ function atualizarStatusRestricao() {
   if (status.restrito) {
     bar.className = "status-restrito";
     if (camadaZmrc) camadaZmrc.setStyle({ fillOpacity: 0.22, color: "#dc2626" });
+    if (camadaViasRestritas) camadaViasRestritas.setStyle({ color: "#f97316", opacity: 0.88 });
   } else {
     bar.className = "status-livre";
     if (camadaZmrc) camadaZmrc.setStyle({ fillOpacity: 0.05, color: "#16a34a" });
+    if (camadaViasRestritas) camadaViasRestritas.setStyle({ color: "#22c55e", opacity: 0.45 });
+  }
+}
+
+// =========================================================================
+// PONTES, VIADUTOS E TÚNEIS BAIXOS DE SP (CALIBRADOS PELA ALTURA SELECIONADA)
+// =========================================================================
+
+function parseMaxHeightMetros(valor) {
+  if (!valor) return null;
+  const limpo = String(valor).replace(",", ".").replace(/m/gi, "").trim();
+  const num = parseFloat(limpo);
+  if (isNaN(num) || num <= 1.5 || num > 4.2) return null;
+  return Math.round(num * 100) / 100;
+}
+
+async function carregarViadutosBaixosSP() {
+  const cacheStr = localStorage.getItem("viadutos_sp_cache");
+  const cacheData = localStorage.getItem("viadutos_sp_timestamp");
+  const seteDiasMs = 7 * 24 * 60 * 60 * 1000;
+
+  if (cacheStr && cacheData && (Date.now() - Number(cacheData) < seteDiasMs)) {
+    try {
+      const salvos = JSON.parse(cacheStr);
+      if (Array.isArray(salvos) && salvos.length > 0) {
+        listaViadutos = salvos;
+        desenharViadutosNoMapa();
+        return;
+      }
+    } catch (e) {}
+  }
+
+  try {
+    const queryOverpass = `[out:json][timeout:15];(node["maxheight"](-23.75,-46.85,-23.38,-46.36);way["maxheight"](-23.75,-46.85,-23.38,-46.36););out center;`;
+    const resp = await fetch("https://overpass-api.de/api/interpreter", {
+      method: "POST",
+      body: queryOverpass
+    });
+    const data = await resp.json();
+
+    if (data && data.elements && data.elements.length > 0) {
+      const viadutosOsm = [];
+      data.elements.forEach((el) => {
+        const altura = parseMaxHeightMetros(el.tags && el.tags.maxheight);
+        const lat = el.lat || (el.center && el.center.lat);
+        const lng = el.lon || (el.center && el.center.lon);
+        if (altura && typeof lat === "number" && typeof lng === "number") {
+          viadutosOsm.push({
+            lat,
+            lng,
+            alturaMax: altura,
+            via: (el.tags && (el.tags.name || el.tags.ref || el.tags.description)) || "Passagem / Viaduto com limite de altura"
+          });
+        }
+      });
+
+      if (viadutosOsm.length > 0) {
+        listaViadutos = [...PONTES_VIADUTOS_BAIXOS_SP_BASE, ...viadutosOsm];
+        localStorage.setItem("viadutos_sp_cache", JSON.stringify(listaViadutos));
+        localStorage.setItem("viadutos_sp_timestamp", String(Date.now()));
+        desenharViadutosNoMapa();
+      }
+    }
+  } catch (e) {}
+}
+
+function desenharViadutosNoMapa() {
+  if (!camadaViadutos) return;
+  camadaViadutos.clearLayers();
+
+  const altAtual = CAMINHAO_GMC.alturaMetros;
+  const altAtualStr = altAtual.toFixed(2).replace(".", ",");
+  const perfil = obterNomePerfilAltura(altAtual);
+
+  listaViadutos.forEach((v) => {
+    const alturaStr = v.alturaMax.toFixed(2).replace(".", ",");
+    // Risco crítico se a estrutura tiver até 0,20m de folga acima da altura configurada
+    const critico = v.alturaMax <= (altAtual + 0.20);
+
+    L.circleMarker([v.lat, v.lng], {
+      radius: 7,
+      fillColor: critico ? "#e11d48" : "#9333ea",
+      color: "#fde047",
+      weight: 2.5,
+      fillOpacity: 0.95
+    })
+      .addTo(camadaViadutos)
+      .bindPopup(
+        `<strong>🌉 Limite de Altura: ${alturaStr}m</strong><br>${v.via}<br>` +
+        `<small>GMC 6-150 (${perfil}): ${altAtualStr}m ${critico ? "• 🚨 NÃO PASSA / RISCO CRÍTICO" : "• Folga segura"}</small>`
+      );
+  });
+}
+
+function verificarProximidadeAltura(lng, lat) {
+  if (typeof turf === "undefined" || listaViadutos.length === 0) return;
+
+  const pontoCaminhao = turf.point([lng, lat]);
+  let viadutoProximoIdx = -1;
+  let menorDist = 99999;
+
+  for (let i = 0; i < listaViadutos.length; i++) {
+    const v = listaViadutos[i];
+    if (Math.abs(v.lat - lat) > 0.006 || Math.abs(v.lng - lng) > 0.006) continue;
+
+    const distMetros = turf.distance(pontoCaminhao, turf.point([v.lng, v.lat]), { units: "kilometers" }) * 1000;
+    if (distMetros < 350 && distMetros < menorDist) {
+      menorDist = Math.round(distMetros);
+      viadutoProximoIdx = i;
+    }
+  }
+
+  const boxAltura = document.getElementById("alerta-altura");
+  if (viadutoProximoIdx !== -1) {
+    const viaduto = listaViadutos[viadutoProximoIdx];
+    const alturaStr = viaduto.alturaMax.toFixed(2).replace(".", ",");
+    const altCaminhao = CAMINHAO_GMC.alturaMetros;
+    const altCaminhaoStr = altCaminhao.toFixed(2).replace(".", ",");
+    const critico = viaduto.alturaMax <= (altCaminhao + 0.20);
+
+    document.getElementById("altura-valor").innerText = alturaStr;
+    document.getElementById("altura-dist").innerText = menorDist;
+    boxAltura.classList.remove("oculto");
+
+    if (ultimoViadutoAlertadoIdx !== viadutoProximoIdx) {
+      ultimoViadutoAlertadoIdx = viadutoProximoIdx;
+
+      if (critico) {
+        tocarAlarmeSonoro("invasao");
+        setTimeout(() => {
+          falar(`Perigo! Viaduto baixo à frente: ${viaduto.via}. Altura máxima de ${alturaStr} metros e o caminhão está com ${altCaminhaoStr} metros. Pare e desvie!`);
+        }, 700);
+      } else {
+        tocarAlarmeSonoro("aproximacao");
+        setTimeout(() => {
+          falar(`Atenção! Viaduto ou túnel à frente com limite de ${alturaStr} metros.`);
+        }, 650);
+      }
+    }
+  } else {
+    boxAltura.classList.add("oculto");
+    if (menorDist > 480) {
+      ultimoViadutoAlertadoIdx = -1;
+    }
   }
 }
 
@@ -256,7 +724,7 @@ function verificarProximidadeRadar(lng, lat) {
 }
 
 // =========================================================================
-// GPS CONTÍNUO + DETECÇÃO DE SAÍDA DA ROTA E ZONA DE RESTRIÇÃO
+// GPS CONTÍNUO + DETECÇÃO DE SAÍDA DA ROTA, ZMRC, VIAS RESTRITAS E ALTURA
 // =========================================================================
 
 function iniciarRastreamentoGPS() {
@@ -279,12 +747,14 @@ function atualizarPosicaoCaminhao(lat, lng, kmh = 0) {
   posicaoAtual = [lat, lng];
 
   if (marcadorCaminhao) marcadorCaminhao.setLatLng(posicaoAtual);
-  if (map && !modoMarcacao) {
+
+  if (map && seguirCaminhao && !modoMarcacao) {
     map.panTo(posicaoAtual);
   }
 
   document.getElementById("velocidade-valor").innerText = kmh;
 
+  verificarProximidadeAltura(lng, lat);
   verificarInvasaoAreaProibida(lng, lat);
   verificarProximidadeRadar(lng, lat);
   verificarSaidaDaRota(lng, lat);
@@ -329,7 +799,6 @@ async function verificarSaidaDaRota(lng, lat) {
   }
 }
 
-// Alarme sonoro + voz ao se aproximar (400m) ou entrar na ZMRC / Rodízio
 function verificarInvasaoAreaProibida(lng, lat, forcarRestricaoTeste = false) {
   if (typeof turf === "undefined" || typeof verificarRestricoesSP !== "function") return;
   const statusSP = verificarRestricoesSP();
@@ -339,6 +808,7 @@ function verificarInvasaoAreaProibida(lng, lat, forcarRestricaoTeste = false) {
   if (!restrito) {
     alertaAreaJaEmitido = false;
     alertaAproximacaoEmitido = false;
+    ultimoAlertaViaId = null;
     return;
   }
 
@@ -347,7 +817,6 @@ function verificarInvasaoAreaProibida(lng, lat, forcarRestricaoTeste = false) {
   const agora = Date.now();
 
   if (dentroDaArea) {
-    // Dispara imediatamente na entrada e repete a cada 45s se continuar lá dentro
     if (!alertaAreaJaEmitido || (agora - ultimoAlertaInvasaoTimestamp > 45000)) {
       alertaAreaJaEmitido = true;
       ultimoAlertaInvasaoTimestamp = agora;
@@ -360,22 +829,66 @@ function verificarInvasaoAreaProibida(lng, lat, forcarRestricaoTeste = false) {
       tocarAlarmeSonoro("invasao");
       setTimeout(() => falar(msg), 900);
     }
-  } else {
-    alertaAreaJaEmitido = false;
+    return;
+  }
 
-    // Verifica proximidade de 400 metros da borda da área proibida
-    const bordaZmrc = turf.lineString(POLIGONO_CENTRO_EXPANDIDO_SP.geometry.coordinates[0]);
-    const distBordaMetros = turf.pointToLineDistance(ponto, bordaZmrc, { units: "meters" });
+  alertaAreaJaEmitido = false;
 
-    if (distBordaMetros <= 400 && !alertaAproximacaoEmitido) {
-      alertaAproximacaoEmitido = true;
-      mostrarAviso(`⚠️ ATENÇÃO: ÁREA RESTRITA A ${Math.round(distBordaMetros)} METROS!`, "alerta");
-      tocarAlarmeSonoro("aproximacao");
-      setTimeout(() => {
-        falar("Atenção! Área restrita para caminhões a 400 metros. Não entre no Centro Expandido.");
-      }, 650);
-    } else if (distBordaMetros > 550) {
-      alertaAproximacaoEmitido = false;
+  const bordaZmrc = turf.lineString(POLIGONO_CENTRO_EXPANDIDO_SP.geometry.coordinates[0]);
+  const distBordaMetros = turf.pointToLineDistance(ponto, bordaZmrc, { units: "meters" });
+
+  if (distBordaMetros <= 400 && !alertaAproximacaoEmitido) {
+    alertaAproximacaoEmitido = true;
+    mostrarAviso(`⚠️ ATENÇÃO: ÁREA RESTRITA A ${Math.round(distBordaMetros)} METROS!`, "alerta");
+    tocarAlarmeSonoro("aproximacao");
+    setTimeout(() => {
+      falar("Atenção! Área restrita para caminhões a 400 metros. Não entre no Centro Expandido.");
+    }, 650);
+    return;
+  } else if (distBordaMetros > 550) {
+    alertaAproximacaoEmitido = false;
+  }
+
+  if (typeof VIAS_ESTRUTURAIS_RESTRITAS_SP !== "undefined") {
+    let viaMaisProxima = null;
+    let menorDistVia = 99999;
+
+    for (const feat of VIAS_ESTRUTURAIS_RESTRITAS_SP.features) {
+      const distVia = turf.pointToLineDistance(ponto, feat, { units: "meters" });
+      if (distVia < menorDistVia) {
+        menorDistVia = distVia;
+        viaMaisProxima = feat;
+      }
+    }
+
+    if (viaMaisProxima && menorDistVia <= 45) {
+      const viaId = viaMaisProxima.properties.id;
+      const nomeVia = viaMaisProxima.properties.nome;
+
+      if (ultimoAlertaViaId !== viaId || (agora - ultimoAlertaViaTimestamp > 55000)) {
+        ultimoAlertaViaId = viaId;
+        ultimoAlertaViaTimestamp = agora;
+
+        mostrarAviso(`🚨 ALARME: VIA RESTRITA (${nomeVia.toUpperCase()})!`, "erro");
+        tocarAlarmeSonoro("invasao");
+        setTimeout(() => {
+          falar(`Atenção! Você entrou na ${nomeVia}, via restrita para caminhões neste horário.`);
+        }, 900);
+      }
+    } else if (viaMaisProxima && menorDistVia <= 250) {
+      const viaAproxId = viaMaisProxima.properties.id + "_aprox";
+      const nomeVia = viaMaisProxima.properties.nome;
+
+      if (ultimoAlertaViaId !== viaAproxId && ultimoAlertaViaId !== viaMaisProxima.properties.id) {
+        ultimoAlertaViaId = viaAproxId;
+        mostrarAviso(`⚠️ VIA RESTRITA A ${Math.round(menorDistVia)}M: ${nomeVia.toUpperCase()}`, "alerta");
+        tocarAlarmeSonoro("aproximacao");
+        setTimeout(() => {
+          falar(`Atenção! Via restrita para caminhões à frente: ${nomeVia}.`);
+        }, 650);
+      }
+    } else if (menorDistVia > 380) {
+      ultimoAlertaViaId = null;
     }
   }
 }
@@ -415,6 +928,8 @@ function atualizarNavegacaoCurvaACurva(lng, lat) {
     if (indicePassoAtual >= passosRota.length) {
       linhaRotaTurf = null;
       destinoAtual = null;
+      const btnCancelar = document.getElementById("btn-cancelar-rota");
+      if (btnCancelar) btnCancelar.classList.add("oculto");
       mostrarAviso("🏁 VOCÊ CHEGOU AO DESTINO!", "sucesso");
       setTimeout(() => painel.classList.add("oculto"), 4000);
     }
@@ -526,6 +1041,7 @@ function restaurarBotaoVoz() {
 
 function ativarModoMarcacao(tipo) {
   modoMarcacao = tipo;
+  pausarSeguimentoMapa();
   fecharConfiguracoes();
 
   const nomeAlvo = tipo === "casa" ? "CASA / GARAGEM" : "DEPÓSITO / CARGA";
@@ -533,8 +1049,8 @@ function ativarModoMarcacao(tipo) {
   document.getElementById("banner-marcacao").classList.remove("oculto");
   document.getElementById("map").classList.add("cursor-marcacao");
 
-  mostrarAviso(`📍 CLIQUE NO MAPA PARA FIXAR O PINO DE ${nomeAlvo}`, "buscando");
-  falar(`Toque no mapa onde fica o ponto de ${tipo === "casa" ? "casa" : "depósito"}.`);
+  mostrarAviso(`📍 ARRASTE O MAPA E TOQUE NO LOCAL DE ${nomeAlvo}`, "buscando");
+  falar(`Arraste o mapa e toque onde fica o ponto de ${tipo === "casa" ? "casa" : "depósito"}.`);
 }
 
 function cancelarModoMarcacao() {
@@ -549,17 +1065,7 @@ function concluirMarcacaoNoMapa(lat, lng) {
   const nomeLabel = tipo === "casa" ? "Casa / Garagem (Pino no Mapa)" : "Depósito / Carga (Pino no Mapa)";
 
   localStorage.setItem(`atalho_${tipo}_coord`, JSON.stringify({ lat, lng, nome: nomeLabel }));
-
-  if (marcadorDestino && map) map.removeLayer(marcadorDestino);
-  if (map) {
-    marcadorDestino = L.circleMarker([lat, lng], {
-      radius: 13,
-      fillColor: "#a855f7",
-      color: "#ffffff",
-      weight: 4,
-      fillOpacity: 1
-    }).addTo(map).bindPopup(nomeLabel).openPopup();
-  }
+  atualizarMarcadoresAtalhosNoMapa();
 
   cancelarModoMarcacao();
   mostrarAviso(`✅ PINO SALVO: ${nomeLabel.toUpperCase()}`, "sucesso");
@@ -727,8 +1233,14 @@ async function calcularRotaCaminhao(origemLngLat, destinoLngLat, nomeDestino, is
   const orsKey = localStorage.getItem("ors_key");
   const { restrito } = verificarRestricoesSP();
 
-  if (camadaRota && map) map.removeLayer(camadaRota);
-  if (marcadorDestino && map) map.removeLayer(marcadorDestino);
+  if (camadaRota && map) {
+    map.removeLayer(camadaRota);
+    camadaRota = null;
+  }
+  if (marcadorDestino && map) {
+    map.removeLayer(marcadorDestino);
+    marcadorDestino = null;
+  }
 
   if (!isRecalculo) {
     mostrarAviso(`🛣️ TRAÇANDO ROTA PARA ${nomeDestino.toUpperCase()}...`, "buscando");
@@ -748,7 +1260,6 @@ async function calcularRotaCaminhao(origemLngLat, destinoLngLat, nomeDestino, is
     );
   }
 
-  // 1. OpenRouteService (perfil caminhão GMC 6-150 + instruções em PT-BR)
   if (orsKey) {
     try {
       const body = {
@@ -802,7 +1313,6 @@ async function calcularRotaCaminhao(origemLngLat, destinoLngLat, nomeDestino, is
     } catch (e) {}
   }
 
-  // 2. Fallback OSRM gratuito com steps=true
   if (!geojsonRota) {
     try {
       const urlOsrm = `https://router.project-osrm.org/route/v1/driving/${origemLngLat[0]},${origemLngLat[1]};${destinoLngLat[0]},${destinoLngLat[1]}?overview=full&geometries=geojson&steps=true`;
@@ -847,9 +1357,16 @@ async function calcularRotaCaminhao(origemLngLat, destinoLngLat, nomeDestino, is
     linhaRotaTurf = turf.lineString(coordsRota);
   }
 
+  const btnCancelar = document.getElementById("btn-cancelar-rota");
+  if (btnCancelar) btnCancelar.classList.remove("oculto");
+
   if (map) {
     camadaRota = L.geoJSON(geojsonRota, {
-      style: { color: "#38bdf8", weight: 8, opacity: 0.95 }
+      style: {
+        color: modoMapaAtual === "noite" ? "#38bdf8" : "#1d4ed8",
+        weight: 8,
+        opacity: 0.95
+      }
     }).addTo(map);
 
     marcadorDestino = L.circleMarker([destinoLngLat[1], destinoLngLat[0]], {
@@ -861,7 +1378,9 @@ async function calcularRotaCaminhao(origemLngLat, destinoLngLat, nomeDestino, is
     }).addTo(map).bindPopup("Destino: " + nomeDestino);
 
     if (!isRecalculo) {
+      pausarSeguimentoMapa();
       marcadorDestino.openPopup();
+      map.invalidateSize({ animate: false });
       map.fitBounds(camadaRota.getBounds(), { padding: [45, 45] });
     }
   }
@@ -925,6 +1444,8 @@ async function irParaAtalho(tipo) {
   }
 
   localStorage.setItem(`atalho_${tipo}_coord`, JSON.stringify(destino));
+  atualizarMarcadoresAtalhosNoMapa();
+
   await calcularRotaCaminhao(
     [posicaoAtual[1], posicaoAtual[0]],
     [destino.lng, destino.lat],
@@ -944,6 +1465,8 @@ function enviarAjudaWhatsApp() {
 // =========================================================================
 
 function abrirConfiguracoes() {
+  atualizarInterfaceAltura();
+
   const casaObj = JSON.parse(localStorage.getItem("atalho_casa_cep_obj") || "{}");
   const trabObj = JSON.parse(localStorage.getItem("atalho_trabalho_cep_obj") || "{}");
   const casaCoord = JSON.parse(localStorage.getItem("atalho_casa_coord") || "null");
@@ -1009,6 +1532,8 @@ async function salvarConfiguracoes() {
     }
   }
 
+  atualizarMarcadoresAtalhosNoMapa();
+
   statusCfg.innerText = msgs.length > 0 ? msgs.join(" | ") : "Configurações salvas!";
   falar("Configurações salvas.");
 
@@ -1031,6 +1556,7 @@ function alternarSimulacaoRota() {
   }
 
   fecharConfiguracoes();
+  centralizarNoCaminhao();
   document.getElementById("btn-simular").innerText = "⏹️ PARAR SIMULAÇÃO";
   mostrarAviso("🧪 SIMULANDO VIAGEM DO CAMINHÃO...", "buscando");
 
@@ -1061,7 +1587,6 @@ function simularErroDeCurva() {
   atualizarPosicaoCaminhao(latDesviada, lngDesviada, 45);
 }
 
-// Simula a entrada do caminhão no Centro Expandido (ex: Av. 23 de Maio) para testar o alarme sonoro
 function testarAlarmeZonaRestrita() {
   pararSimulacao();
   fecharConfiguracoes();
@@ -1076,6 +1601,37 @@ function testarAlarmeZonaRestrita() {
   if (map) map.setView(posicaoAtual, 14);
 
   verificarInvasaoAreaProibida(lngCentro, latCentro, true);
+}
+
+function testarAlertaViaRestrita() {
+  pararSimulacao();
+  fecharConfiguracoes();
+  ultimoAlertaViaId = null;
+  ultimoAlertaViaTimestamp = 0;
+
+  const latRadial = -23.5390;
+  const lngRadial = -46.5400;
+  posicaoAtual = [latRadial, lngRadial];
+
+  if (marcadorCaminhao) marcadorCaminhao.setLatLng(posicaoAtual);
+  if (map) map.setView(posicaoAtual, 14);
+
+  verificarInvasaoAreaProibida(lngRadial, latRadial, true);
+}
+
+function testarAlertaViadutoBaixo() {
+  pararSimulacao();
+  fecharConfiguracoes();
+  ultimoViadutoAlertadoIdx = -1;
+
+  const latLapa = -23.5198;
+  const lngLapa = -46.7032;
+  posicaoAtual = [latLapa, lngLapa];
+
+  if (marcadorCaminhao) marcadorCaminhao.setLatLng(posicaoAtual);
+  if (map) map.setView(posicaoAtual, 15);
+
+  verificarProximidadeAltura(lngLapa, latLapa);
 }
 
 function pararSimulacao() {

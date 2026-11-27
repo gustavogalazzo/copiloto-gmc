@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  
+  <rect width="512" height="512" rx="112" fill="#0f172a" />
+  <rect x="20" y="20" width="472" height="472" rx="96" fill="none" stroke="#38bdf8" stroke-width="14" />
+
+  
+  <rect x="76" y="366" width="360" height="18" rx="9" fill="#334155" />
+  <rect x="130" y="372" width="44" height="6" rx="3" fill="#fde047" />
+  <rect x="234" y="372" width="44" height="6" rx="3" fill="#fde047" />
+  <rect x="338" y="372" width="44" height="6" rx="3" fill="#fde047" />
+
+  
+  <rect x="92" y="218" width="188" height="92" rx="12" fill="#f59e0b" />
+  <rect x="108" y="232" width="156" height="22" rx="6" fill="#fef3c7" opacity="0.55" />
+  <rect x="92" y="294" width="318" height="22" rx="8" fill="#64748b" />
+
+  
+  <path d="M286 164 H358 C374 164 386 174 392 188 L414 238 C418 247 420 256 420 266 V298 H286 Z" fill="#2563eb" />
+  
+  <path d="M302 180 H352 C360 180 367 185 371 193 L386 228 H302 Z" fill="#bae6fd" />
+  
+  <rect x="402" y="264" width="18" height="16" rx="5" fill="#fde047" />
+
+  
+  <circle cx="164" cy="328" r="38" fill="#020617" stroke="#e2e8f0" stroke-width="10" />
+  <circle cx="164" cy="328" r="14" fill="#38bdf8" />
+  <circle cx="354" cy="328" r="38" fill="#020617" stroke="#e2e8f0" stroke-width="10" />
+  <circle cx="354" cy="328" r="14" fill="#38bdf8" />
+
+  
+  <rect x="136" y="76" width="240" height="52" rx="16" fill="#1e293b" stroke="#38bdf8" stroke-width="4" />
+  <text x="256" y="110" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="900" fill="#ffffff" text-anchor="middle">GMC 6-150</text>
+</svg>

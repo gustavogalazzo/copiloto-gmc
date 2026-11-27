@@ -1,5 +1,5 @@
-const CACHE_NAME = "copiloto-gmc-v7";
-const ASSETS = ["./", "./index.html", "./style.css", "./restricoes-sp.js", "./app.js"];
+const CACHE_NAME = "copiloto-gmc-v13";
+const ASSETS = ["./", "./index.html", "./style.css", "./restricoes-sp.js", "./app.js", "./icon.svg"];
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();

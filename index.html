@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Copiloto GMC 6-150</title>
   <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.svg" />
   <meta name="theme-color" content="#0f172a" />
 
   <!-- Leaflet (Mapa 100% gratuito) -->
@@ -15,7 +17,7 @@
   <!-- Faixa superior de status das leis de SP -->
   <header id="status-bar" class="status-livre">
     <div id="status-titulo">VERIFICANDO HORÁRIO DE SP...</div>
-    <div id="status-subtitulo">GMC 6-150 • Placa Final 0 • Carroceria Aberta</div>
+    <div id="status-subtitulo">GMC 6-150 • Placa Final 0 • Altura: 3,00m (Carga Média)</div>
   </header>
 
   <!-- Card gigante da próxima curva (aparece quando há rota ativa) -->
@@ -25,6 +27,11 @@
       <div id="manobra-distancia">Em 300 m</div>
       <div id="manobra-instrucao">Siga em frente</div>
     </div>
+  </div>
+
+  <!-- Banner de alerta de ponte / viaduto / túnel baixo -->
+  <div id="alerta-altura" class="altura-box oculto">
+    🌉 VIADUTO BAIXO À FRENTE • MÁX <span id="altura-valor">3,00</span>M (<span id="altura-dist">250</span>m)
   </div>
 
   <!-- Banner de alerta de radar fixo -->
@@ -38,9 +45,22 @@
     <button type="button" class="btn-cancelar-marca" onclick="cancelarModoMarcacao()">CANCELAR</button>
   </div>
 
-  <!-- Mapa em destaque -->
+  <!-- Mapa em destaque com botões flutuantes de Tela Cheia, Dia/Noite e Centralizar -->
   <main id="map-container">
     <div id="map"></div>
+
+    <div class="controles-flutuantes-mapa">
+      <button type="button" id="btn-fullscreen" class="btn-flutuante btn-fs" onclick="alternarTelaCheia()">
+        ⛶ TELA CHEIA
+      </button>
+      <button type="button" id="btn-tema-mapa" class="btn-flutuante btn-tema" onclick="alternarModoDiaNoite()">
+        🌙 MODO NOITE
+      </button>
+      <button type="button" id="btn-recentralizar" class="btn-flutuante btn-centralizar oculto" onclick="centralizarNoCaminhao()">
+        🎯 CENTRALIZAR
+      </button>
+    </div>
+
     <div id="velocidade-box">
       <span id="velocidade-valor">0</span>
       <small>km/h</small>
@@ -56,6 +76,10 @@
   <section id="painel-controles">
     <button type="button" id="btn-voz" class="btn-gigante btn-azul" onclick="iniciarComandoVoz()">
       🎤 FALAR DESTINO
+    </button>
+
+    <button type="button" id="btn-cancelar-rota" class="btn-gigante btn-vermelho oculto" onclick="cancelarRotaAtual()">
+      ❌ CANCELAR ROTA
     </button>
 
     <div class="grade-atalhos">
@@ -84,6 +108,19 @@
   <div id="modal-config" class="modal oculto">
     <div class="modal-conteudo">
       <h2>Configuração (Uso do Neto)</h2>
+
+      <label>📏 Altura Atual do Caminhão / Carga:</label>
+      <div class="grade-altura">
+        <button type="button" id="btn-alt-240" class="btn-opcao-altura" onclick="selecionarAlturaCarga(2.40)">
+          🚚 Vazio<br><strong>2,40m</strong>
+        </button>
+        <button type="button" id="btn-alt-300" class="btn-opcao-altura ativo" onclick="selecionarAlturaCarga(3.00)">
+          📦 Carga Média<br><strong>3,00m</strong>
+        </button>
+        <button type="button" id="btn-alt-360" class="btn-opcao-altura" onclick="selecionarAlturaCarga(3.60)">
+          🏗️ Carga Alta<br><strong>3,60m</strong>
+        </button>
+      </div>
 
       <label>🏠 Casa / Garagem (CEP + Número ou Pino no Mapa):</label>
       <div class="linha-cep">
@@ -123,8 +160,17 @@
         </button>
       </div>
 
-      <button type="button" onclick="testarAlarmeZonaRestrita()" class="btn-pequeno btn-vermelho" style="margin-top: 4px;">
-        🚨 TESTAR ALARME SONORO ZMRC (PC)
+      <div class="modal-acoes" style="margin-top: 4px;">
+        <button type="button" onclick="testarAlarmeZonaRestrita()" class="btn-pequeno btn-vermelho">
+          🚨 TESTAR ZMRC (PC)
+        </button>
+        <button type="button" onclick="testarAlertaViaRestrita()" class="btn-pequeno btn-laranja">
+          🛣️ TESTAR VIA RESTRITA (PC)
+        </button>
+      </div>
+
+      <button type="button" onclick="testarAlertaViadutoBaixo()" class="btn-pequeno btn-vermelho" style="margin-top: 4px;">
+        🌉 TESTAR VIADUTO BAIXO (PC)
       </button>
     </div>
   </div>
