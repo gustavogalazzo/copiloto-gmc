@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Copiloto GMC 6-150</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+
+  <!-- Leaflet (Mapa 100% gratuito) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Faixa superior de status das leis de SP -->
+  <header id="status-bar" class="status-livre">
+    <div id="status-titulo">VERIFICANDO HORÁRIO DE SP...</div>
+    <div id="status-subtitulo">GMC 6-150 • Placa Final 0 • Carroceria Aberta</div>
+  </header>
+
+  <!-- Card gigante da próxima curva (aparece quando há rota ativa) -->
+  <div id="painel-manobra" class="manobra-box oculto">
+    <div id="manobra-icone">⬆️</div>
+    <div class="manobra-textos">
+      <div id="manobra-distancia">Em 300 m</div>
+      <div id="manobra-instrucao">Siga em frente</div>
+    </div>
+  </div>
+
+  <!-- Banner de alerta de radar fixo -->
+  <div id="alerta-radar" class="radar-box oculto">
+    📸 RADAR À FRENTE • LIMITE <span id="radar-limite">60</span> KM/H (<span id="radar-dist">250</span>m)
+  </div>
+
+  <!-- Banner de modo marcação no mapa (quando o neto está ajustando o pino) -->
+  <div id="banner-marcacao" class="marcacao-box oculto">
+    <span id="texto-marcacao">TOQUE NO MAPA PARA MARCAR O PONTO EXATO</span>
+    <button type="button" class="btn-cancelar-marca" onclick="cancelarModoMarcacao()">CANCELAR</button>
+  </div>
+
+  <!-- Mapa em destaque -->
+  <main id="map-container">
+    <div id="map"></div>
+    <div id="velocidade-box">
+      <span id="velocidade-valor">0</span>
+      <small>km/h</small>
+    </div>
+  </main>
+
+  <!-- Faixa visual de feedback -->
+  <div id="aviso-tela" class="aviso-neutro">
+    PRONTO PARA NAVEGAR • TOQUE EM UM BOTÃO ABAIXO
+  </div>
+
+  <!-- Painel inferior com botões gigantes para 82 anos -->
+  <section id="painel-controles">
+    <button type="button" id="btn-voz" class="btn-gigante btn-azul" onclick="iniciarComandoVoz()">
+      🎤 FALAR DESTINO
+    </button>
+
+    <div class="grade-atalhos">
+      <button type="button" class="btn-medio btn-verde" onclick="irParaAtalho('casa')">
+        🏠 CASA / GARAGEM
+      </button>
+      <button type="button" class="btn-medio btn-laranja" onclick="irParaAtalho('trabalho')">
+        📦 DEPÓSITO / CARGA
+      </button>
+    </div>
+
+    <div class="grade-secundaria">
+      <button type="button" class="btn-pequeno btn-cinza" onclick="repetirUltimoAviso()">
+        🔊 REPETIR AVISO
+      </button>
+      <button type="button" class="btn-pequeno btn-vermelho" onclick="enviarAjudaWhatsApp()">
+        🆘 AJUDA / FAMÍLIA
+      </button>
+      <button type="button" class="btn-pequeno btn-escuro" onclick="abrirConfiguracoes()">
+        ⚙️
+      </button>
+    </div>
+  </section>
+
+  <!-- Modal de configuração (Uso do Neto) -->
+  <div id="modal-config" class="modal oculto">
+    <div class="modal-conteudo">
+      <h2>Configuração (Uso do Neto)</h2>
+
+      <label>🏠 Casa / Garagem (CEP + Número ou Pino no Mapa):</label>
+      <div class="linha-cep">
+        <input type="text" id="cfg-casa-cep" maxlength="9" placeholder="CEP (Ex: 05145-000)" oninput="preencherPreviewViaCEP('casa')" />
+        <input type="text" id="cfg-casa-num" placeholder="Nº" />
+        <button type="button" class="btn-mapa-pin" onclick="ativarModoMarcacao('casa')">📍 MAPA</button>
+      </div>
+      <div id="preview-casa" class="preview-viacep">Nenhum ponto salvo para Casa.</div>
+
+      <label>📦 Depósito / Carga (CEP + Número ou Pino no Mapa):</label>
+      <div class="linha-cep">
+        <input type="text" id="cfg-trabalho-cep" maxlength="9" placeholder="CEP (Ex: 05316-900)" oninput="preencherPreviewViaCEP('trabalho')" />
+        <input type="text" id="cfg-trabalho-num" placeholder="Nº" />
+        <button type="button" class="btn-mapa-pin" onclick="ativarModoMarcacao('trabalho')">📍 MAPA</button>
+      </div>
+      <div id="preview-trabalho" class="preview-viacep">Nenhum ponto salvo para Depósito.</div>
+
+      <label for="cfg-whats">WhatsApp da Família (com DDD):</label>
+      <input type="text" id="cfg-whats" placeholder="Ex: 5511999999999" />
+
+      <label for="cfg-ors-key">Chave Gratuita OpenRouteService (opcional):</label>
+      <input type="text" id="cfg-ors-key" placeholder="Cole sua chave gratuita aqui" />
+
+      <div id="status-config" class="status-config-texto"></div>
+
+      <div class="modal-acoes">
+        <button type="button" onclick="salvarConfiguracoes()" class="btn-medio btn-verde">SALVAR</button>
+        <button type="button" onclick="fecharConfiguracoes()" class="btn-medio btn-cinza">FECHAR</button>
+      </div>
+
+      <div class="modal-acoes" style="margin-top: 6px;">
+        <button type="button" onclick="alternarSimulacaoRota()" id="btn-simular" class="btn-pequeno btn-azul">
+          🧪 SIMULAR VIAGEM (PC)
+        </button>
+        <button type="button" onclick="simularErroDeCurva()" class="btn-pequeno btn-laranja">
+          ↪️ SIMULAR ERRO DE CURVA
+        </button>
+      </div>
+
+      <button type="button" onclick="testarAlarmeZonaRestrita()" class="btn-pequeno btn-vermelho" style="margin-top: 4px;">
+        🚨 TESTAR ALARME SONORO ZMRC (PC)
+      </button>
+    </div>
+  </div>
+
+  <!-- Scripts gratuitos: Leaflet + Turf.js -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+  <script src="restricoes-sp.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

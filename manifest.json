@@ -1,0 +1,10 @@
+{
+  "name": "Copiloto GMC 6-150",
+  "short_name": "GPS GMC",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": []
+}
